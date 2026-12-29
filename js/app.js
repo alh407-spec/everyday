@@ -140,7 +140,7 @@ async function pinError(e) {
   }
   return new Error('The journal could not be opened. Close the app and try again.');
 }
-const gate = (...kids) => root.replaceChildren(h('main', { class: 'gate' }, h('img', { class: 'gate-mark', src: 'icons/journal-512.png', alt: 'Everyday with A' }), kids));
+const gate = (...kids) => root.replaceChildren(h('main', { class: 'gate' }, h('img', { class: 'gate-mark', src: 'icons/heart-a-512.png', alt: 'Everyday with A' }), kids));
 
 function chooseNewPin(done) {
   let first = null;
