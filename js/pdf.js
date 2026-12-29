@@ -134,6 +134,8 @@ export async function makePdf(items, { cover, photos, getPhoto, progress = () =>
     for (const l of titleLines) { room(28); write(l, M, y + 21, 23, titleFont, INK); y += 28; }
     if (it.body) { y += 4; para(it.body, 11.5, 17.5, `400 11.5px ${BODY}`, INK); }
 
+    if (it.tags.length) { y += 6; para(it.tags.map((t) => '#' + t).join('   '), 9.5, 14, `600 9.5px ${BODY}`, SOFT); }
+
     if (photos && it.photos.length) {
       y += 10;
       const full = W - 2 * M, gap = 10;

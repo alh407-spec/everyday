@@ -7,4 +7,4 @@ These files are the app only. Entries, photos and attachments are encrypted and 
 - After changing any file, raise `VERSION` in `sw.js` so installed copies pick up the update.
 - Keep the web address the same. The journal and Face ID or Touch ID belong to the address the app was installed from.
 
-`vendor/` holds jsPDF (MIT). `fonts/` holds Bricolage Grotesque (SIL Open Font License).
+`vendor/` holds jsPDF (MIT) and PDF.js (Apache 2.0). `fonts/` holds Bricolage Grotesque (SIL Open Font License).

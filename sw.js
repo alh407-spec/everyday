@@ -1,12 +1,20 @@
 // Keeps a copy of the app's own files so it opens with no connection.
 // It never sees journal entries. Raise VERSION whenever any file changes.
-const VERSION = 'everyday-1';
+const VERSION = 'everyday-2';
 const FILES = ['./', 'styles.css', 'js/app.js', 'js/util.js', 'js/vault.js', 'js/pdf.js',
-  'vendor/jspdf.umd.min.js', 'fonts/bricolage.woff2', 'manifest.webmanifest',
-  'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
+  'js/pdfview.js', 'vendor/jspdf.umd.min.js', 'vendor/pdfjs/pdf.min.mjs', 'vendor/pdfjs/pdf.worker.min.mjs',
+  'vendor/pdfjs/wasm/jbig2_nowasm_fallback.js', 'vendor/pdfjs/wasm/openjpeg_nowasm_fallback.js',
+  'fonts/bricolage.woff2', 'manifest.webmanifest',
+  'icons/journal-180.png', 'icons/journal-192.png', 'icons/journal-512.png',
+  ...['FoxitDingbats.pfb', 'FoxitFixed.pfb', 'FoxitFixedBold.pfb',
+    'FoxitFixedBoldItalic.pfb', 'FoxitFixedItalic.pfb', 'FoxitSerif.pfb',
+    'FoxitSerifBold.pfb', 'FoxitSerifBoldItalic.pfb', 'FoxitSerifItalic.pfb',
+    'FoxitSymbol.pfb', 'LiberationSans-Bold.ttf', 'LiberationSans-BoldItalic.ttf',
+    'LiberationSans-Italic.ttf', 'LiberationSans-Regular.ttf'].map((f) => 'vendor/pdfjs/fonts/' + f)];
 
 self.addEventListener('install', (e) => e.waitUntil(
-  caches.open(VERSION).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' }))))));
+  caches.open(VERSION).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' }))))
+    .then(() => self.skipWaiting())));
 
 // Other apps can share this web address, so only this app's old copies are removed.
 self.addEventListener('activate', (e) => e.waitUntil(

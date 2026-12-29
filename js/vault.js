@@ -174,7 +174,7 @@ export async function loadRecords() {
   }
   return { items: good, bad };
 }
-export const mediaIds = (item) => [...item.photos.flatMap((p) => [p.id, p.id + '-t']), ...item.files.map((f) => f.id)];
+export const mediaIds = (item) => [...item.photos.flatMap((p) => [p.id, p.id + '-t']), ...item.files.flatMap((f) => (f.thumb ? [f.id, f.id + '-t'] : [f.id]))];
 export async function deleteItem(item) {
   await tx(['records', 'media'], 'readwrite', (t) => {
     t.objectStore('records').delete(item.id);

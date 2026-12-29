@@ -1,5 +1,6 @@
 import * as vault from './vault.js';
 import { makePdf } from './pdf.js';
+import { firstPage, showPages } from './pdfview.js';
 import {
   h, icon, COLORS, hex, today, nowTime, addDays, parse, iso, weekday, dayColor, weekStart, fmt,
   longDate, shortDate, mediumDate, clock, countdown, bytes, plural,
@@ -21,8 +22,8 @@ const freshUi = () => ({ view: 'week', day: today(), week: null, month: today().
 const list = (kind) => [...items.values()].filter((i) => i.kind === kind);
 const byTime = (a, b) => (a.date + a.time + a.created).localeCompare(b.date + b.time + b.created);
 const onDay = (d) => [...items.values()].filter((i) => i.date === d).sort((a, b) => (a.kind === b.kind ? byTime(a, b) : a.kind === 'event' ? -1 : 1));
-const titleOf = (i) => i.title || i.body.trim().split('\n')[0].slice(0, 80) || (i.kind === 'event' ? 'Untitled countdown' : i.photos.length ? 'Photos' : 'Untitled entry');
-const isBlank = (i) => !i.title.trim() && !i.body.trim() && !i.photos.length && !i.files.length;
+const titleOf = (i) => i.title || 'Untitled countdown';
+const isBlank = (i) => !i.title.trim() && !i.body.trim() && !i.photos.length && !i.files.length && !i.tags.length;
 
 let toastTimer;
 function toast(text, ms = 3500) {
@@ -139,7 +140,7 @@ async function pinError(e) {
   }
   return new Error('The journal could not be opened. Close the app and try again.');
 }
-const gate = (...kids) => root.replaceChildren(h('main', { class: 'gate' }, h('img', { class: 'gate-mark', src: 'icons/icon-192.png', alt: 'Everyday with A' }), kids));
+const gate = (...kids) => root.replaceChildren(h('main', { class: 'gate' }, h('img', { class: 'gate-mark', src: 'icons/journal-512.png', alt: 'Everyday with A' }), kids));
 
 function chooseNewPin(done) {
   let first = null;
@@ -166,7 +167,7 @@ function showWelcome() {
       h('ol', {},
         h('li', {}, 'Tap the Share button ', icon('share'), ' in Safari.'),
         h('li', {}, 'Choose Add to Home Screen, then Add.'),
-        h('li', {}, 'Open Everyday with A from its new purple icon.')),
+        h('li', {}, 'Open Everyday with A from its new icon.')),
       h('button', { class: 'quiet', onclick: setup }, 'Use it in this browser instead')));
   } else setup();
 }
@@ -208,9 +209,22 @@ async function forgot(bio) {
   if (ok) { await vault.eraseAll(); location.reload(); }
 }
 
+// Brings items from an earlier version, or an older backup, up to date.
+// Entries used to have a title. It becomes the first line, so nothing typed is lost.
+async function adopt(rows) {
+  for (const r of rows) {
+    r.tags ||= [];
+    if (r.kind !== 'entry' || !r.title) continue;
+    r.body = r.body.trim() ? `${r.title}\n\n${r.body}` : r.title;
+    r.title = '';
+    await vault.saveRecord(r);
+  }
+  items = new Map(rows.map((r) => [r.id, r]));
+}
+
 async function enter() {
   const { items: rows, bad } = await vault.loadRecords();
-  items = new Map(rows.map((r) => [r.id, r]));
+  await adopt(rows);
   ui = freshUi(); lastTouch = Date.now();
   buildShell();
   render();
@@ -304,7 +318,7 @@ wide.addEventListener('change', () => { if (els) render(); });
 async function go(view) {
   await closeEditor();
   if (!els) return;
-  ui.view = view; ui.detail = null; ui.query = '';
+  ui.view = view; ui.detail = null; ui.query = ''; ui.tag = null;
   els.list.scrollTop = 0;
   render();
 }
@@ -324,7 +338,7 @@ async function create(kind) {
   const useDay = ui.view === 'month' || ui.detail === 'day' || (wide.matches && ui.view === 'week');
   const date = kind === 'event' ? addDays(today(), 7) : useDay ? ui.day : today();
   const now = Date.now();
-  draft = { id: vault.newId(), kind, date, time: kind === 'entry' ? nowTime() : '', title: '', body: '', color: kind === 'event' ? 'pink' : dayColor(date), photos: [], files: [], created: now, updated: now };
+  draft = { id: vault.newId(), kind, date, time: kind === 'entry' ? nowTime() : '', title: '', body: '', color: kind === 'event' ? 'pink' : dayColor(date), tags: [], photos: [], files: [], created: now, updated: now };
   if (kind === 'entry') ui.day = date;
   ui.editing = draft.id; ui.detail = 'edit';
   render();
@@ -400,8 +414,9 @@ function itemCard(i) {
   const c = i.kind === 'event' ? countdown(i.date) : null;
   return h('button', { class: 'item', vars: { '--c': hex(i.color) }, onclick: () => openItem(i.id) },
     h('span', { class: 'tag' }, c ? `${c.big} ${c.small}`.trim() : clock(i.time) || 'Any time'),
-    h('strong', {}, titleOf(i)),
-    i.body && i.title && h('span', { class: 'excerpt' }, i.body),
+    c && h('strong', {}, titleOf(i)),
+    i.body && h('span', { class: 'excerpt' }, i.body),
+    i.tags.length > 0 && h('span', { class: 'meta tags' }, i.tags.map((t) => h('span', {}, '#' + t))),
     !!i.photos.length && h('span', { class: 'strip' }, i.photos.slice(0, 4).map((p) => picture(p)), i.photos.length > 4 && h('em', {}, `+${i.photos.length - 4}`)),
     !!i.files.length && h('span', { class: 'meta' }, icon('clip'), plural(i.files.length, 'attachment')));
 }
@@ -437,15 +452,16 @@ async function keepDay(d) {
 function dayCard(d) {
   const all = onDay(d);
   const photos = all.flatMap((i) => i.photos);
+  const events = all.filter((i) => i.kind === 'event').length;
   const files = all.reduce((n, i) => n + i.files.length, 0);
   const cls = ['day', all.length && 'full', d === today() && 'today', wide.matches && d === ui.day && 'picked'].filter(Boolean).join(' ');
   return h('button', { class: cls, vars: { '--c': COLORS[weekday(d)][2] }, onclick: () => openDay(d) },
     h('span', { class: 'day-name' }, fmt(d, { weekday: 'long' })),
-    h('span', { class: 'day-num' }, d === today() && h('em', {}, 'Today'), String(parse(d).getDate())),
-    !!all.length && h('span', { class: 'day-sum' }, all.slice(0, 3).map(titleOf).join(', ')),
-    !!all.length && h('span', { class: 'day-meta' },
+    h('span', { class: 'day-meta' },
+      events > 0 && h('span', { 'aria-label': plural(events, 'countdown') }, icon('hourglass'), String(events)),
       photos.length > 0 && h('span', { 'aria-label': plural(photos.length, 'photo') }, icon('photo'), String(photos.length)),
-      files > 0 && h('span', { 'aria-label': plural(files, 'attachment') }, icon('clip'), String(files))));
+      files > 0 && h('span', { 'aria-label': plural(files, 'attachment') }, icon('clip'), String(files))),
+    h('span', { class: 'day-num' }, d === today() && h('em', {}, 'Today'), String(parse(d).getDate())));
 }
 
 // ---- month ----
@@ -506,19 +522,60 @@ function countdownView() {
   ];
 }
 
+// ---- tags ----
+// Every tag in use, most used first.
+function allTags() {
+  const n = new Map();
+  for (const i of items.values()) for (const t of i.tags) n.set(t, (n.get(t) || 0) + 1);
+  return [...n].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+}
+function tagEditor(item) {
+  const chips = h('div', { class: 'chips' }), ideas = h('div', { class: 'chips ideas' });
+  const has = (t) => item.tags.some((x) => x.toLocaleLowerCase() === t.toLocaleLowerCase());
+  const add = (text) => {
+    for (const part of text.split(/[,#\n]/)) {
+      const t = part.trim().replace(/\s+/g, ' ').slice(0, 40);
+      if (!t || has(t)) continue;
+      // Reuse the spelling already in the journal, so Travel and travel stay one tag.
+      item.tags.push(allTags().find(([x]) => x.toLocaleLowerCase() === t.toLocaleLowerCase())?.[0] || t);
+      touch(item);
+    }
+    box.value = ''; draw();
+  };
+  const box = h('input', { type: 'text', class: 'tag-input', placeholder: 'Add a tag', 'aria-label': 'Add a tag', autocapitalize: 'none', autocomplete: 'off', enterKeyHint: 'done',
+    oninput: () => { if (/[,\n]/.test(box.value)) add(box.value); else draw(); },
+    onkeydown: (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); add(box.value); } },
+    onblur: () => { if (box.value.trim()) add(box.value); } });
+  // Keeps focus in the box while a tag is tapped. Losing it would redraw the row under the finger.
+  const hold = { onpointerdown: (e) => e.preventDefault(), onmousedown: (e) => e.preventDefault() };
+  function draw() {
+    chips.replaceChildren(...item.tags.map((t) => h('span', { class: 'chip' }, '#' + t,
+      h('button', { ...hold, 'aria-label': `Remove tag ${t}`, onclick: () => { item.tags = item.tags.filter((x) => x !== t); touch(item); draw(); } }, icon('close')))));
+    const q = box.value.trim().toLocaleLowerCase();
+    ideas.replaceChildren(...allTags().filter(([t]) => !has(t) && t.toLocaleLowerCase().includes(q)).slice(0, 10).map(([t]) =>
+      h('button', { class: 'chip', ...hold, onclick: () => add(t) }, icon('plus'), t)));
+  }
+  draw();
+  return h('div', { class: 'tag-area' }, h('strong', {}, 'Tags'), chips, box, ideas);
+}
+
 // ---- search ----
 function searchView() {
   const results = h('div', { class: 'items' });
   const run = () => {
     const q = ui.query.trim().toLocaleLowerCase();
-    const hits = q ? [...items.values()].filter((i) => [i.title, i.body, longDate(i.date), ...i.files.map((f) => f.name)].join('\n').toLocaleLowerCase().includes(q)).sort((a, b) => byTime(b, a)) : [];
+    const hits = q || ui.tag ? [...items.values()].filter((i) => (!ui.tag || i.tags.includes(ui.tag)) && [i.title, i.body, longDate(i.date), ...i.tags.map((t) => '#' + t), ...i.files.map((f) => f.name)].join('\n').toLocaleLowerCase().includes(q)).sort((a, b) => byTime(b, a)) : [];
     results.replaceChildren(...(hits.length ? hits.slice(0, 100).map((i) => h('div', {}, h('p', { class: 'hit-date' }, longDate(i.date)), itemCard(i)))
-      : [h('div', { class: 'nothing' }, h('p', {}, q ? 'No matches.' : 'Search titles, writing, dates and attachment names.'))]));
+      : [h('div', { class: 'nothing' }, h('p', {}, q || ui.tag ? 'No matches.' : 'Search writing, tags, dates and attachment names.'))]));
   };
   const box = h('input', { type: 'search', class: 'search', placeholder: 'Search your journal', 'aria-label': 'Search your journal', value: ui.query, oninput: (e) => { ui.query = e.target.value; run(); } });
+  const tags = allTags();
+  if (ui.tag && !tags.some(([t]) => t === ui.tag)) ui.tag = null;
+  const chips = !!tags.length && h('div', { class: 'chips', role: 'group', 'aria-label': 'Filter by tag' }, tags.map(([t, n]) =>
+    h('button', { class: 'chip', 'aria-pressed': String(ui.tag === t), onclick: () => { ui.tag = ui.tag === t ? null : t; renderList(); } }, '#' + t, h('small', {}, String(n)))));
   run();
-  if (!ui.detail) setTimeout(() => box.isConnected && box.focus());
-  return [topBar('Search'), box, results];
+  if (!ui.detail && !ui.tag && !tags.length) setTimeout(() => box.isConnected && box.focus());
+  return [topBar('Search'), box, chips, results];
 }
 
 // ---- editor ----
@@ -529,10 +586,10 @@ addEventListener('resize', fitText);
 function editor(item) {
   const event = item.kind === 'event';
   const head = h('header', { class: 'edit-head', vars: { '--c': hex(item.color) } });
-  const status = h('p', { class: 'edit-count' });
+  const status = h('p', { class: event ? 'edit-count' : 'edit-day' });
   const update = () => {
     head.style.setProperty('--c', hex(item.color));
-    if (event) { const c = countdown(item.date); status.replaceChildren(h('b', {}, c.big), ` ${c.small}`); }
+    if (event) { const c = countdown(item.date); status.replaceChildren(h('b', {}, c.big), ` ${c.small}`); } else status.textContent = fmt(item.date, { weekday: 'long', month: 'long', day: 'numeric' });
   };
   const change = (k) => (e) => {
     if (k === 'date' && !e.target.value) { e.target.value = item.date; return; }
@@ -548,21 +605,22 @@ function editor(item) {
   const drawMedia = () => media.replaceChildren(
     h('div', { class: 'photos' }, item.photos.map((p, n) => h('button', { 'aria-label': `Open photo ${n + 1}`, onclick: () => showPhoto(item, n, drawMedia) }, picture(p)))),
     h('div', { class: 'files' }, item.files.map((f) => h('div', { class: 'file' },
-      h('button', { class: 'file-open', onclick: () => openFile(f) }, icon('file'), h('span', {}, h('strong', {}, f.name), h('small', {}, bytes(f.size)))),
+      h('button', { class: 'file-open', onclick: () => openFile(f) }, f.thumb ? picture(f, 'page') : icon('file'), h('span', {}, h('strong', {}, f.name), h('small', {}, bytes(f.size)))),
       h('button', { class: 'round', 'aria-label': `Remove ${f.name}`, onclick: async () => {
         if (!await confirmBox({ title: 'Remove this attachment?', text: f.name, yes: 'Remove', danger: true })) return;
-        item.files = item.files.filter((x) => x.id !== f.id); touch(item); await flush(); await vault.deleteMedia([f.id]); drawMedia();
+        item.files = item.files.filter((x) => x.id !== f.id); touch(item); await flush(); await vault.deleteMedia([f.id, f.id + '-t']); drawMedia();
       } }, icon('close'))))));
   const add = (files) => addFiles(item, files, drawMedia);
-  drawMedia(); 
+  drawMedia();
+  pagePreviews(item).then((made) => { if (made && media.isConnected) drawMedia(); });
 
   head.append(
     h('div', { class: 'row' },
       h('button', { class: 'pill', onclick: back }, 'Done'), h('span', { class: 'grow' }),
       h('button', { class: 'round', 'aria-label': 'Export as PDF', onclick: async () => { await flush(); if (isBlank(item)) toast('Write something first.'); else exportPdf([item], {}); } }, icon('share')),
       h('button', { class: 'round', 'aria-label': event ? 'Delete countdown' : 'Delete entry', onclick: () => remove(item) }, icon('trash'))),
-    event ? status : h('span'),
-    h('input', { class: 'title-input', placeholder: event ? 'What are you counting down to?' : 'Title', 'aria-label': 'Title', value: item.title, maxLength: 200, oninput: change('title') }),
+    status,
+    event && h('input', { class: 'title-input', placeholder: 'What are you counting down to?', 'aria-label': 'Title', value: item.title, maxLength: 200, oninput: change('title') }) || '',
     h('div', { class: 'row wrap' },
       h('input', { type: 'date', 'aria-label': 'Date', value: item.date, onchange: change('date') }),
       !event && h('input', { type: 'time', 'aria-label': 'Time', value: item.time, onchange: change('time') }) || ''));
@@ -577,6 +635,7 @@ function editor(item) {
       h('button', { class: 'plain', onclick: () => pick({ accept: 'image/*', multiple: true }, add) }, icon('photo'), 'Photos'),
       h('button', { class: 'plain', onclick: () => pick({ accept: 'image/*', capture: 'environment' }, add) }, icon('camera'), 'Camera'),
       h('button', { class: 'plain', onclick: () => pick({ multiple: true }, add) }, icon('clip'), 'Attach a file')),
+    tagEditor(item),
     swatches)];
 }
 
@@ -633,6 +692,7 @@ async function addFiles(item, files, redraw) {
       }
       touch(item); await flush(); redraw();
     }
+    if (await pagePreviews(item)) redraw();
     toast(skipped.length ? `Too large to add (over 100 MB): ${skipped.join(', ')}` : 'Added.', skipped.length ? 8000 : 1500);
   } catch (e) { toast(problem(e), 8000); } finally { working = false; lastTouch = Date.now(); }
 }
@@ -651,7 +711,7 @@ async function remove(item) {
 async function showPhoto(item, n, redraw) {
   let url;
   const close = () => { viewer.close(); };
-  viewer.onclose = () => { URL.revokeObjectURL(url); viewer.replaceChildren(); };
+  viewer.onclose = () => { if (viewer.open) return; URL.revokeObjectURL(url); viewer.replaceChildren(); };
   const show = async (i) => {
     const p = item.photos[i];
     const img = h('img', { alt: `Photo ${i + 1} of ${item.photos.length}` });
@@ -671,13 +731,41 @@ async function showPhoto(item, n, redraw) {
   viewer.showModal();
   await show(n);
 }
+const isPdf = (f) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
+// Draws the small first-page picture for PDFs that do not have one yet.
+async function pagePreviews(item) {
+  let made = false;
+  for (const f of item.files.filter((x) => isPdf(x) && !x.thumb && !x.plain)) {
+    try {
+      const page = await firstPage(await vault.getMedia(f.id, f.type));
+      await vault.putMedia(f.id + '-t', page);
+      f.thumb = true;
+    } catch { if (!vault.isOpen()) return false; f.plain = true; } // locked with a password, or damaged
+    if (!item.files.includes(f)) continue;
+    touch(item); made = true;
+  }
+  return made;
+}
+async function openPdf(f, blob) {
+  const pages = h('div', { class: 'pages' });
+  let stop = () => {};
+  const send = () => handOver(blob, f.name, f.name, 'Save it to Files or open it in another app. The copy you share leaves the lock.');
+  viewer.onclose = () => { if (viewer.open) return; stop(); viewer.replaceChildren(); };
+  viewer.replaceChildren(pages, h('div', { class: 'viewer-bar' },
+    h('button', { class: 'round', 'aria-label': 'Close', onclick: () => viewer.close() }, icon('close')), h('span', { class: 'grow' }, f.name),
+    h('button', { class: 'round', 'aria-label': 'Save or share', onclick: send }, icon('share'))));
+  viewer.showModal();
+  try { stop = await showPages(blob, pages); if (!pages.isConnected) stop(); }
+  catch { if (pages.isConnected) { viewer.close(); send(); } }
+}
 async function openFile(f) {
   let blob;
   try { blob = await vault.getMedia(f.id, f.type); } catch { toast('That attachment could not be opened.'); return; }
+  if (isPdf(f)) { await openPdf(f, blob); return; }
   const tag = f.type.startsWith('video/') ? 'video' : f.type.startsWith('audio/') ? 'audio' : null;
   if (!tag) { await handOver(blob, f.name, f.name, 'Save it to Files or open it in another app. The copy you share leaves the lock.'); return; }
   const url = URL.createObjectURL(blob);
-  viewer.onclose = () => { URL.revokeObjectURL(url); viewer.replaceChildren(); };
+  viewer.onclose = () => { if (viewer.open) return; URL.revokeObjectURL(url); viewer.replaceChildren(); };
   viewer.replaceChildren(h(tag, { src: url, controls: true, playsInline: true }), h('div', { class: 'viewer-bar' },
     h('button', { class: 'round', 'aria-label': 'Close', onclick: () => viewer.close() }, icon('close')), h('span', { class: 'grow' }, f.name)));
   viewer.showModal();
@@ -687,7 +775,7 @@ async function openFile(f) {
 async function exportPdf(chosen, { cover, photos = true }) {
   try {
     const out = await withProgress('Making your PDF', (p) => makePdf(chosen, { cover, photos, progress: p, getPhoto: (x) => vault.getMedia(x.id, x.type) }));
-    const name = (chosen.length === 1 ? `${chosen[0].date} ${titleOf(chosen[0])}` : `Everyday with A ${cover.subtitle}`).replace(/[^\p{L}\p{N} ,.-]/gu, '').trim().slice(0, 80);
+    const name = (chosen.length === 1 ? `${chosen[0].date} ${chosen[0].kind === 'event' ? titleOf(chosen[0]) : 'Journal'}` : `Everyday with A ${cover.subtitle}`).replace(/[^\p{L}\p{N} ,.-]/gu, '').trim().slice(0, 80);
     await handOver(out.blob, `${name}.pdf`, 'Your PDF is ready', `${plural(out.pages, 'page')}, ${bytes(out.blob.size)}. A PDF is not locked, so anyone you send it to can read it.${out.failed ? ` ${plural(out.failed, 'photo')} could not be included.` : ''}`);
   } catch (e) { console.error(e); if (dialog.open) dialog.close(); toast('The PDF could not be made. Try a shorter date range.', 7000); }
 }
@@ -754,7 +842,7 @@ function restore() {
       const r = await withProgress('Restoring', (p) => vault.restoreBackup(file, pw, items, p));
       dialog.close();
       const { items: rows } = await vault.loadRecords();
-      items = new Map(rows.map((x) => [x.id, x]));
+      await adopt(rows);
       toast(`${plural(r.added, 'item')} restored${r.kept ? `, ${r.kept} already here` : ''}.`, 6000);
       render();
     } catch (e) { if (dialog.open) dialog.close(); toast(RESTORE_ERR[e.message] || problem(e), 8000); }
