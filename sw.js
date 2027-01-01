@@ -1,7 +1,7 @@
 // Keeps a copy of the app's own files so it opens with no connection.
 // It never sees journal entries. Raise VERSION whenever any file changes.
-const VERSION = 'everyday-4';
-const FILES = ['./', 'styles.css', 'js/app.js', 'js/util.js', 'js/vault.js', 'js/pdf.js',
+const VERSION = 'everyday-5';
+const FILES = ['./', 'styles.css', 'js/app.js', 'js/util.js', 'js/vault.js', 'js/pdf.js', 'js/layout.js',
   'js/pdfview.js', 'vendor/jspdf.umd.min.js', 'vendor/pdfjs/pdf.min.mjs', 'vendor/pdfjs/pdf.worker.min.mjs',
   'vendor/pdfjs/wasm/jbig2_nowasm_fallback.js', 'vendor/pdfjs/wasm/openjpeg_nowasm_fallback.js',
   'fonts/bricolage.woff2', 'manifest.webmanifest',

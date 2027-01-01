@@ -20,7 +20,7 @@ export async function firstPage(blob) {
   const { task, doc } = await open(blob);
   try {
     const canvas = document.createElement('canvas');
-    await paint(await doc.getPage(1), canvas, 400);
+    await paint(await doc.getPage(1), canvas, 1200);
     return await new Promise((ok, no) => canvas.toBlob((b) => (b ? ok(b) : no(new Error('page'))), 'image/jpeg', 0.85));
   } finally { task.destroy(); }
 }

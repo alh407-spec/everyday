@@ -1,6 +1,7 @@
 import * as vault from './vault.js';
 import { makePdf } from './pdf.js';
 import { firstPage, showPages } from './pdfview.js';
+import { layoutOf, textOf, tidy, text, insert, move } from './layout.js';
 import {
   h, icon, COLORS, hex, today, nowTime, addDays, parse, iso, weekday, dayColor, weekStart, fmt,
   longDate, shortDate, mediumDate, clock, countdown, bytes, plural,
@@ -65,7 +66,7 @@ async function lockNow() {
   if (pending) { toast('Your last change could not be saved, so the journal stayed open.', 9000); return; }
   vault.lock();
   for (const u of thumbs.values()) u.then((x) => URL.revokeObjectURL(x), () => {});
-  thumbs.clear(); items = new Map(); els = null; ui = null;
+  thumbs.clear(); dropFulls(); items = new Map(); els = null; ui = null;
   if (dialog.open) dialog.close();
   if (viewer.open) viewer.close();
   // Nothing readable may stay on the page behind the lock.
@@ -355,7 +356,7 @@ async function closeEditor() {
   const id = ui.editing;
   await flush();
   if (!ui || ui.editing !== id) return;
-  ui.editing = null; draft = null;
+  ui.editing = null; draft = null; dropFulls();
   if (item && isBlank(item) && items.has(id)) {
     items.delete(id);
     await vault.deleteItem(item).catch(() => {});
@@ -404,8 +405,18 @@ function stepper(label, onPrev, onNext, onToday) {
     h('button', { class: 'round', 'aria-label': 'Next', onclick: onNext }, icon('right')),
     h('button', { class: 'pill', onclick: onToday }, 'Today'));
 }
-function picture(p, cls = '') {
+const fulls = new Map(); // full-size pictures, kept only while an entry is open
+function dropFulls() {
+  for (const u of fulls.values()) u.then((x) => URL.revokeObjectURL(x), () => {});
+  fulls.clear();
+}
+function picture(p, cls = '', large = false) {
   const img = h('img', { class: cls, alt: '', width: p.w, height: p.h, decoding: 'async' });
+  if (large) {
+    if (!fulls.has(p.id)) fulls.set(p.id, vault.getMedia(p.id, p.type).then((b) => URL.createObjectURL(b)));
+    fulls.get(p.id).then((u) => { img.src = u; }, () => { fulls.delete(p.id); img.classList.add('broken'); });
+    return img;
+  }
   if (!thumbs.has(p.id)) thumbs.set(p.id, vault.getMedia(p.id + '-t', 'image/jpeg').then((b) => URL.createObjectURL(b)));
   thumbs.get(p.id).then((u) => { img.src = u; }, () => { thumbs.delete(p.id); img.classList.add('broken'); });
   return img;
@@ -580,7 +591,7 @@ function searchView() {
 
 // ---- editor ----
 const fit = (t) => { t.style.height = 'auto'; t.style.height = t.scrollHeight + 2 + 'px'; };
-function fitText() { const t = $('.body-input'); if (t) fit(t); }
+function fitText() { document.querySelectorAll('.body-input').forEach(fit); }
 addEventListener('resize', fitText);
 
 function editor(item) {
@@ -591,6 +602,7 @@ function editor(item) {
     head.style.setProperty('--c', hex(item.color));
     if (event) { const c = countdown(item.date); status.replaceChildren(h('b', {}, c.big), ` ${c.small}`); } else status.textContent = fmt(item.date, { weekday: 'long', month: 'long', day: 'numeric' });
   };
+  const flow = flowEditor(item, event);
   const change = (k) => (e) => {
     if (k === 'date' && !e.target.value) { e.target.value = item.date; return; }
     const followed = !event && k === 'date' && item.color === dayColor(item.date);
@@ -601,18 +613,7 @@ function editor(item) {
   };
   const swatches = h('fieldset', { class: 'swatches' }, h('legend', {}, 'Color'), COLORS.map(([id, label, c]) =>
     h('label', { vars: { '--c': c }, title: label }, h('input', { type: 'radio', name: 'color', value: id, checked: item.color === id, 'aria-label': label, onchange: () => { item.color = id; update(); touch(item); } }))));
-  const media = h('div', { class: 'media' });
-  const drawMedia = () => media.replaceChildren(
-    h('div', { class: 'photos' }, item.photos.map((p, n) => h('button', { 'aria-label': `Open photo ${n + 1}`, onclick: () => showPhoto(item, n, drawMedia) }, picture(p)))),
-    h('div', { class: 'files' }, item.files.map((f) => h('div', { class: 'file' },
-      h('button', { class: 'file-open', onclick: () => openFile(f) }, f.thumb ? picture(f, 'page') : icon('file'), h('span', {}, h('strong', {}, f.name), h('small', {}, bytes(f.size)))),
-      h('button', { class: 'round', 'aria-label': `Remove ${f.name}`, onclick: async () => {
-        if (!await confirmBox({ title: 'Remove this attachment?', text: f.name, yes: 'Remove', danger: true })) return;
-        item.files = item.files.filter((x) => x.id !== f.id); touch(item); await flush(); await vault.deleteMedia([f.id, f.id + '-t']); drawMedia();
-      } }, icon('close'))))));
-  const add = (files) => addFiles(item, files, drawMedia);
-  drawMedia();
-  pagePreviews(item).then((made) => { if (made && media.isConnected) drawMedia(); });
+  const add = (files) => addFiles(item, files, flow);
 
   head.append(
     h('div', { class: 'row' },
@@ -627,16 +628,155 @@ function editor(item) {
   update();
 
   return [head, h('div', { class: 'edit-body' },
-    h('textarea', { class: 'body-input', placeholder: event ? 'Notes: plans, packing, who is coming' : 'What happened today?', 'aria-label': event ? 'Notes' : 'Entry', value: item.body, rows: event ? 4 : 6,
-      oninput: (e) => { change('body')(e); fit(e.target); },
-      onpaste: (e) => { if (e.clipboardData.files.length) { e.preventDefault(); add([...e.clipboardData.files]); } } }),
-    media,
+    flow.el,
     h('div', { class: 'row wrap adders' },
       h('button', { class: 'plain', onclick: () => pick({ accept: 'image/*', multiple: true }, add) }, icon('photo'), 'Photos'),
       h('button', { class: 'plain', onclick: () => pick({ accept: 'image/*', capture: 'environment' }, add) }, icon('camera'), 'Camera'),
       h('button', { class: 'plain', onclick: () => pick({ multiple: true }, add) }, icon('clip'), 'Attach a file')),
+    h('p', { class: 'hint' }, 'These go in where your cursor is. Tap a picture or file to resize, move or open it.'),
     tagEditor(item),
     swatches)];
+}
+
+// The writing, with photos and files placed inside it.
+const SIZES = [['Small', 25], ['Medium', 50], ['Large', 75], ['Full', 100]];
+function flowEditor(item, event) {
+  const blocks = layoutOf(item);
+  const el = h('div', { class: 'flow' });
+  const areas = new WeakMap(); // one text box per block, so a redraw keeps what is being typed
+  let cursor = null, selected = null;
+  const info = (id) => item.photos.find((p) => p.id === id) || item.files.find((f) => f.id === id);
+  const isPhoto = (id) => item.photos.some((p) => p.id === id);
+  const save = () => {
+    item.layout = blocks;
+    item.body = textOf(blocks);
+    const order = new Map(blocks.map((b, i) => [b.id, i]));
+    for (const k of ['photos', 'files']) item[k].sort((a, b) => order.get(a.id) - order.get(b.id));
+    touch(item);
+  };
+
+  function area(b) {
+    if (areas.has(b)) return areas.get(b);
+    const at = (e) => { cursor = { block: b, pos: e.target.selectionStart }; };
+    const t = h('textarea', { class: 'body-input', value: b.text, rows: 1,
+      oninput: (e) => { b.text = t.value; at(e); save(); fit(t); },
+      onfocus: () => select(null),
+      onselect: at, onkeyup: at, onclick: at, onblur: at,
+      onkeydown: (e) => {
+        // Deleting backward from just after a picture selects it instead of removing it.
+        const before = blocks[blocks.indexOf(b) - 1];
+        if (e.key === 'Backspace' && !t.selectionStart && !t.selectionEnd && before) { e.preventDefault(); t.blur(); select(before.id); }
+      },
+      onpaste: (e) => { if (e.clipboardData.files.length) { e.preventDefault(); at(e); addFiles(item, [...e.clipboardData.files], api); } } });
+    areas.set(b, t);
+    return t;
+  }
+
+  function figure(b) {
+    const m = info(b.id), photo = isPhoto(b.id), name = photo ? 'Photo' : m.name;
+    const tap = () => { if (selected === b.id) show(b.id); else select(b.id); };
+    const body = photo ? picture(m, '', b.w > 50)
+      : m.thumb ? [picture(m, 'page'), h('span', { class: 'cap' }, m.name)]
+        : h('span', { class: 'file' }, icon('file'), h('span', {}, h('strong', {}, m.name), h('small', {}, bytes(m.size))));
+    const fig = h('div', { class: 'fig' + (photo || m.thumb ? '' : ' row-file') + (selected === b.id ? ' sel' : ''), 'data-id': b.id, vars: { '--w': b.w / 100 } },
+      h('button', { class: 'fig-open', 'aria-label': `${name}, options`, onclick: tap }, body),
+      h('span', { class: 'grip', 'aria-hidden': 'true', onpointerdown: (e) => drag(e, b, fig) }));
+    return fig;
+  }
+  const find = (id) => el.querySelector(`.fig[data-id="${id}"]`);
+  const repaint = (id) => { const b = blocks.find((x) => x.id === id); if (b && info(id)) find(id)?.replaceWith(figure(b)); };
+
+  function drag(e, b, fig) {
+    e.preventDefault(); e.stopPropagation();
+    const grip = e.currentTarget, large = b.w > 50;
+    const row = fig.parentElement.getBoundingClientRect(), left = fig.getBoundingClientRect().left;
+    const slack = fig.getBoundingClientRect().right - e.clientX;
+    grip.setPointerCapture(e.pointerId);
+    grip.onpointermove = (ev) => {
+      let w = Math.round(((ev.clientX + slack - left) / row.width) * 100);
+      for (const [, s] of SIZES) if (Math.abs(w - s) < 3) w = s;
+      b.w = Math.min(100, Math.max(15, w));
+      fig.style.setProperty('--w', b.w / 100);
+    };
+    grip.onpointerup = grip.onpointercancel = () => {
+      grip.onpointermove = grip.onpointerup = grip.onpointercancel = null;
+      save();
+      if (large !== b.w > 50) repaint(b.id);
+      select(b.id);
+    };
+  }
+
+  function select(id) {
+    if (!id && !selected) return;
+    selected = id;
+    el.querySelectorAll('.tools').forEach((x) => x.remove());
+    el.querySelectorAll('.fig').forEach((x) => x.classList.toggle('sel', x.dataset.id === id));
+    const fig = id && find(id);
+    if (!fig) return;
+    cursor = { after: id };
+    const b = blocks.find((x) => x.id === id);
+    const shift = (dir) => () => { if (move(blocks, id, dir)) { save(); draw(); find(id)?.scrollIntoView({ block: 'nearest' }); } };
+    const btn = (label, ic, fn) => h('button', { class: 'round', 'aria-label': label, title: label, onclick: fn }, icon(ic));
+    fig.parentElement.after(h('div', { class: 'tools', role: 'toolbar', 'aria-label': 'Picture or file options' },
+      h('div', { class: 'sizes' }, SIZES.map(([label, w]) => h('button', { 'aria-pressed': String(b.w === w), onclick: () => { b.w = w; save(); repaint(id); select(id); } }, label))),
+      btn('Move up', 'up', shift(-1)), btn('Move down', 'down', shift(1)),
+      btn('Write below', 'pencil', () => {
+        const i = blocks.indexOf(b);
+        if (blocks[i + 1].t !== 'text') blocks.splice(i + 1, 0, text());
+        const t = blocks[i + 1];
+        if (t.text) t.text = '\n' + t.text; // a fresh line above what is already there
+        draw(); area(t).focus(); area(t).setSelectionRange(0, 0);
+      }),
+      btn('Open', 'open', () => show(id)), btn('Remove', 'trash', () => drop(id))));
+  }
+
+  const show = (id) => (isPhoto(id) ? showPhoto(item, item.photos.findIndex((p) => p.id === id), drop) : openFile(info(id)));
+  async function drop(id) {
+    const photo = isPhoto(id);
+    if (!await confirmBox({ title: photo ? 'Remove this photo?' : 'Remove this attachment?', text: photo ? 'It is removed from the journal only. Your Photos library is not touched.' : info(id).name, yes: 'Remove', danger: true })) return;
+    item.photos = item.photos.filter((x) => x.id !== id);
+    item.files = item.files.filter((x) => x.id !== id);
+    blocks.splice(blocks.findIndex((b) => b.id === id), 1);
+    tidy(blocks); selected = null; cursor = null;
+    save(); draw();
+    await flush();
+    // Only once the entry itself is saved without it.
+    if (!pending) await vault.deleteMedia([id, id + '-t']);
+  }
+
+  function draw() {
+    const active = document.activeElement, typing = el.contains(active) && active.matches('textarea');
+    const range = typing && [active.selectionStart, active.selectionEnd];
+    const out = [];
+    for (const b of blocks) {
+      if (b.t === 'text') {
+        const t = area(b);
+        if (t.value !== b.text) t.value = b.text;
+        out.push(t);
+      } else {
+        if (!out.at(-1)?.classList.contains('run')) out.push(h('div', { class: 'run' }));
+        out.at(-1).append(figure(b));
+      }
+    }
+    const only = blocks.length === 1;
+    blocks.forEach((b, i) => {
+      if (b.t !== 'text') return;
+      const t = area(b), end = i === blocks.length - 1;
+      t.classList.toggle('only', only);
+      t.placeholder = only ? (event ? 'Notes: plans, packing, who is coming' : 'What happened today?') : end ? 'Write more here' : '';
+      t.setAttribute('aria-label', only ? (event ? 'Notes' : 'Entry') : i === 0 ? 'Writing before the picture' : 'Writing after the picture');
+    });
+    el.replaceChildren(...out);
+    el.querySelectorAll('textarea').forEach(fit);
+    if (typing && active.isConnected) { active.focus({ preventScroll: true }); active.setSelectionRange(...range); }
+    if (selected) { const id = selected; select(id); }
+  }
+  // Puts a new photo or file at the cursor. The next one goes right after it.
+  const place = (id) => { insert(blocks, cursor, id); cursor = { after: id }; selected = null; save(); draw(); };
+  const api = { el, place, repaint };
+  draw();
+  pagePreviews(item, repaint);
+  return api;
 }
 
 function pick(attrs, then) {
@@ -671,7 +811,7 @@ async function preparePhoto(file) {
     return { full, thumb: await toJpeg(img, ...size(720), 0.8), w, h: ht };
   } finally { URL.revokeObjectURL(url); }
 }
-async function addFiles(item, files, redraw) {
+async function addFiles(item, files, flow) {
   if (!vault.isOpen()) { toast('The journal locked before that was added. Unlock and try again.', 6000); return; }
   const skipped = [];
   working = true;
@@ -690,9 +830,10 @@ async function addFiles(item, files, redraw) {
         await vault.putMedia(id, f);
         item.files.push({ id, name: f.name, type: f.type || 'application/octet-stream', size: f.size });
       }
-      touch(item); await flush(); redraw();
+      flow.place(id);
+      touch(item); await flush();
     }
-    if (await pagePreviews(item)) redraw();
+    await pagePreviews(item, flow.repaint);
     toast(skipped.length ? `Too large to add (over 100 MB): ${skipped.join(', ')}` : 'Added.', skipped.length ? 8000 : 1500);
   } catch (e) { toast(problem(e), 8000); } finally { working = false; lastTouch = Date.now(); }
 }
@@ -702,13 +843,13 @@ async function remove(item) {
   clearTimeout(saveTimer); pending = null;
   await chain;
   try { await vault.deleteItem(item); } catch { toast('It could not be deleted. Try again.'); return; }
-  items.delete(item.id); draft = null; ui.editing = null;
+  items.delete(item.id); draft = null; ui.editing = null; dropFulls();
   ui.detail = item.kind === 'entry' && ui.view === 'week' ? 'day' : null;
   render();
 }
 
 // ---- viewer ----
-async function showPhoto(item, n, redraw) {
+async function showPhoto(item, n, drop) {
   let url;
   const close = () => { viewer.close(); };
   viewer.onclose = () => { if (viewer.open) return; URL.revokeObjectURL(url); viewer.replaceChildren(); };
@@ -719,11 +860,9 @@ async function showPhoto(item, n, redraw) {
       h('button', { class: 'round', 'aria-label': 'Close', onclick: close }, icon('close')), h('span', { class: 'grow' }, `${i + 1} of ${item.photos.length}`),
       h('button', { class: 'round', 'aria-label': 'Previous photo', disabled: i === 0, onclick: () => show(i - 1) }, icon('left')),
       h('button', { class: 'round', 'aria-label': 'Next photo', disabled: i === item.photos.length - 1, onclick: () => show(i + 1) }, icon('right')),
-      h('button', { class: 'round', 'aria-label': 'Remove photo', onclick: async () => {
+      h('button', { class: 'round', 'aria-label': 'Remove photo', onclick: () => {
         close();
-        if (!await confirmBox({ title: 'Remove this photo?', text: 'It is removed from the journal only. Your Photos library is not touched.', yes: 'Remove', danger: true })) return;
-        item.photos = item.photos.filter((x) => x.id !== p.id); touch(item); await flush();
-        await vault.deleteMedia([p.id, p.id + '-t']); redraw();
+        drop(p.id);
       } }, icon('trash'))));
     URL.revokeObjectURL(url);
     try { url = URL.createObjectURL(await vault.getMedia(p.id, p.type)); img.src = url; } catch { toast('That photo could not be opened.'); }
@@ -733,18 +872,19 @@ async function showPhoto(item, n, redraw) {
 }
 const isPdf = (f) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
 // Draws the small first-page picture for PDFs that do not have one yet.
-async function pagePreviews(item) {
-  let made = false;
-  for (const f of item.files.filter((x) => isPdf(x) && !x.thumb && !x.plain)) {
+// thumb is 2 for pages drawn sharp enough to show large. Earlier ones are drawn again.
+async function pagePreviews(item, done) {
+  for (const f of item.files.filter((x) => isPdf(x) && x.thumb !== 2 && !x.plain)) {
     try {
       const page = await firstPage(await vault.getMedia(f.id, f.type));
       await vault.putMedia(f.id + '-t', page);
-      f.thumb = true;
-    } catch { if (!vault.isOpen()) return false; f.plain = true; } // locked with a password, or damaged
+      f.thumb = 2;
+      thumbs.get(f.id)?.then((u) => URL.revokeObjectURL(u), () => {});
+      thumbs.delete(f.id);
+    } catch { if (!vault.isOpen()) return; f.plain = true; } // locked with a password, or damaged
     if (!item.files.includes(f)) continue;
-    touch(item); made = true;
+    touch(item); done(f.id);
   }
-  return made;
 }
 async function openPdf(f, blob) {
   const pages = h('div', { class: 'pages' });
@@ -774,7 +914,7 @@ async function openFile(f) {
 // ---- PDF ----
 async function exportPdf(chosen, { cover, photos = true }) {
   try {
-    const out = await withProgress('Making your PDF', (p) => makePdf(chosen, { cover, photos, progress: p, getPhoto: (x) => vault.getMedia(x.id, x.type) }));
+    const out = await withProgress('Making your PDF', (p) => makePdf(chosen, { cover, photos, progress: p, getPhoto: (x) => (x.thumb ? vault.getMedia(x.id + '-t', 'image/jpeg') : vault.getMedia(x.id, x.type)) }));
     const name = (chosen.length === 1 ? `${chosen[0].date} ${chosen[0].kind === 'event' ? titleOf(chosen[0]) : 'Journal'}` : `Everyday with A ${cover.subtitle}`).replace(/[^\p{L}\p{N} ,.-]/gu, '').trim().slice(0, 80);
     await handOver(out.blob, `${name}.pdf`, 'Your PDF is ready', `${plural(out.pages, 'page')}, ${bytes(out.blob.size)}. A PDF is not locked, so anyone you send it to can read it.${out.failed ? ` ${plural(out.failed, 'photo')} could not be included.` : ''}`);
   } catch (e) { console.error(e); if (dialog.open) dialog.close(); toast('The PDF could not be made. Try a shorter date range.', 7000); }
@@ -793,7 +933,7 @@ async function choosePdf() {
         .map(([l, f]) => h('button', { class: 'pill', onclick: f }, l))),
       h('div', { class: 'row' }, h('label', { class: 'field' }, 'From', from), h('label', { class: 'field' }, 'To', to)),
       h('label', { class: 'check' }, entries, 'Journal entries'), h('label', { class: 'check' }, events, 'Countdowns'), h('label', { class: 'check' }, photos, 'Photos'),
-      h('p', { class: 'hint' }, 'Attachments are listed by name. To save one, open it in the journal.'),
+      h('p', { class: 'hint' }, 'A PDF attachment shows its first page. Other files are listed by name.'),
       h('div', { class: 'row end' }, h('button', { class: 'plain', onclick: () => done(null) }, 'Cancel'),
         h('button', { class: 'primary', onclick: () => done({ a: from.value || dates[0], b: to.value || dates.at(-1), entries: entries.checked, events: events.checked, photos: photos.checked }) }, 'Make PDF'))];
   });

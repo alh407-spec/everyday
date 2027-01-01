@@ -1,6 +1,7 @@
 // Builds the PDF on the device. Each page is painted on a canvas so emoji and
 // every alphabet print as they look on screen, with an invisible text layer on
 // top so Latin text can still be searched and copied.
+import { layoutOf } from './layout.js';
 import { hex, longDate, mediumDate, clock, countdown, bytes } from './util.js';
 
 const W = 612, H = 792, M = 54, SCALE = 2.5; // US Letter, in points
@@ -98,6 +99,32 @@ export async function makePdf(items, { cover, photos, getPhoto, progress = () =>
     c.restore();
   }
 
+  // Lays pictures out in rows at the widths chosen in the journal.
+  async function pictures(run) {
+    const full = W - 2 * M, gap = 10, tallest = H - 2 * M - 70;
+    let row = [], used = 0;
+    const flushRow = () => {
+      if (!row.length) return;
+      const ht = Math.max(...row.map((g) => g.ht));
+      room(ht);
+      let x = M;
+      for (const g of row) { picture(g.img, x, y, g.w, g.ht); x += g.w + gap; g.free(); }
+      y += ht + gap;
+      row = []; used = 0;
+    };
+    if (run.length) y += 8;
+    for (const { w: share, m } of run) {
+      let got;
+      try { got = await loadImage(await getPhoto(m)); } catch { failed++; continue; }
+      let w = full * (share / 100) - gap * (1 - share / 100);
+      let ht = (w * got.img.naturalHeight) / got.img.naturalWidth;
+      if (ht > tallest) { w *= tallest / ht; ht = tallest; }
+      if (row.length && used + w > full + 0.5) flushRow();
+      row.push({ ...got, w, ht }); used += w + gap;
+    }
+    flushRow();
+  }
+
   if (cover) {
     start();
     c.fillStyle = '#000'; c.fillRect(0, 0, W, H);
@@ -132,35 +159,22 @@ export async function makePdf(items, { cover, photos, getPhoto, progress = () =>
     write(label, M + 10, y + 13.8, 10.5, lf, INK);
     y += 28;
     for (const l of titleLines) { room(28); write(l, M, y + 21, 23, titleFont, INK); y += 28; }
-    if (it.body) { y += 4; para(it.body, 11.5, 17.5, `400 11.5px ${BODY}`, INK); }
-
-    if (it.tags.length) { y += 6; para(it.tags.map((t) => '#' + t).join('   '), 9.5, 14, `600 9.5px ${BODY}`, SOFT); }
-
-    if (photos && it.photos.length) {
-      y += 10;
-      const full = W - 2 * M, gap = 10;
-      const rows = [];
-      if (it.photos.length % 2) rows.push([it.photos[0]]);
-      for (let j = it.photos.length % 2; j < it.photos.length; j += 2) rows.push(it.photos.slice(j, j + 2));
-      for (const row of rows) {
-        const got = [];
-        for (const p of row) {
-          try { got.push(await loadImage(await getPhoto(p))); } catch { failed++; }
-        }
-        if (!got.length) continue;
-        const ratios = got.map((g) => g.img.naturalWidth / g.img.naturalHeight);
-        const sum = ratios.reduce((a, b) => a + b, 0);
-        const ht = Math.min((full - gap * (got.length - 1)) / sum, 330);
-        room(ht + gap);
-        let x = M;
-        got.forEach((g, n) => { picture(g.img, x, y, ht * ratios[n], ht); x += ht * ratios[n] + gap; g.free(); });
-        y += ht + gap;
+    const blocks = layoutOf(it);
+    const shown = new Map([...it.photos, ...it.files.filter((f) => f.thumb)].map((m) => [m.id, m]));
+    y += 4;
+    for (let n = 0; n < blocks.length; n++) {
+      if (blocks[n].t === 'text') {
+        if (blocks[n].text.trim()) para(blocks[n].text, 11.5, 17.5, `400 11.5px ${BODY}`, INK);
+        continue;
       }
+      const run = [];
+      while (blocks[n]?.t === 'media') run.push(blocks[n++]);
+      n--;
+      await pictures(photos ? run.filter((b) => shown.has(b.id)).map((b) => ({ w: b.w, m: shown.get(b.id) })) : []);
+      const named = it.files.filter((f) => run.some((b) => b.id === f.id));
+      if (named.length) { para('Attached in the app: ' + named.map((f) => `${f.name} (${bytes(f.size)})`).join(', '), 9.5, 14, `500 9.5px ${BODY}`, SOFT); y += 6; }
     }
-    if (it.files.length) {
-      y += 6;
-      para('Attached in the app: ' + it.files.map((f) => `${f.name} (${bytes(f.size)})`).join(', '), 9.5, 14, `500 9.5px ${BODY}`, SOFT);
-    }
+    if (it.tags.length) { y += 6; para(it.tags.map((t) => '#' + t).join('   '), 9.5, 14, `600 9.5px ${BODY}`, SOFT); }
     await new Promise((r) => setTimeout(r)); // let the screen breathe
   }
   finish();
